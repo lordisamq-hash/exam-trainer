@@ -52,6 +52,7 @@ def _get_groq_key():
 
 
 def _evaluate_keywords(text, keywords):
+    """Возвращает (score 0..1, found, missed)."""
     if not text or not keywords:
         return 0.0, [], list(keywords or [])
     t = _norm(text)
@@ -70,6 +71,7 @@ def _evaluate_keywords(text, keywords):
 
 
 def _evaluate_ai(text, question, keywords, reference):
+    """Возвращает (score_or_None, comment, error_or_None)."""
     if not _HAS_GROQ:
         return None, "", "пакет groq не установлен"
     if not (text or "").strip():
@@ -172,7 +174,7 @@ def go_home():
 
 
 # ============================================================
-# ЗУБРЁЖКА
+# ЗУБРЁЖКА (ключевые слова)
 # ============================================================
 def mode_cram():
     if not st.session_state.queue:
@@ -229,7 +231,7 @@ def mode_cram():
 
 
 # ============================================================
-# ТЕСТ
+# ТЕСТ (ключевые слова)
 # ============================================================
 def _finalize_test():
     results, total = [], 0.0
@@ -308,7 +310,7 @@ def mode_test():
 
 
 # ============================================================
-# ЭКЗАМЕН (ИИ, по одному вопросу)
+# ЭКЗАМЕН (ИИ, по одному вопросу, с экраном загрузки)
 # ============================================================
 def _finalize_exam():
     """Собрать финальные результаты. Для неотвеченных — ключевые слова."""
@@ -321,11 +323,15 @@ def _finalize_exam():
             ans = st.session_state.exam_answers.get(q_id, "")
             if not ans:
                 ans = st.session_state.get(f"exam_ans_{q_id}", "") or ""
-            score, _, _ = _evaluate_keywords(ans, q.get("keywords", []))
+            if (ans or "").strip():
+                score, _, _ = _evaluate_keywords(ans, q.get("keywords", []))
+                comment = "⏰ Время вышло — оценка по ключевым словам."
+            else:
+                score = 0.0
+                comment = "⏰ Время вышло, ответ не введён — 0 баллов."
             g, gl, pts = grade_of(score)
             it = {"q": q, "answer": ans, "points": pts,
-                  "grade": g, "grade_label": gl,
-                  "comment": "⏰ Время вышло — оценка по ключевым словам."}
+                  "grade": g, "grade_label": gl, "comment": comment}
         results.append(it)
 
     avg_pts = round(sum(it["points"] for it in results) / len(results)) if results else 0
@@ -429,14 +435,37 @@ def mode_exam():
         # 2) Сохраняем ответ
         st.session_state.exam_answers[q["id"]] = ans or ""
 
-        # 3) Проверка ИИ
-        with st.spinner("🤖 ИИ проверяет ответ (таймер остановлен)..."):
-            score, comment, err = _evaluate_ai(
-                ans, q["question"], q.get("keywords", []), q.get("answer", "")
+        # 3) Проверка ИИ с показом загрузки
+        ans_text = (ans or "").strip()
+        if not ans_text:
+            score = 0.0
+            comment = "Вы не ввели ответ — 0 баллов."
+            st.warning(
+                f"⚠️ Вы не ввели ответ на вопрос {idx + 1}. "
+                "Засчитано 0 баллов."
             )
-            if score is None:
-                score, _, _ = _evaluate_keywords(ans, q.get("keywords", []))
-                comment = f"⚠️ ИИ недоступен: {err}. Оценка по ключевым словам."
+            time.sleep(0.6)
+        else:
+            st.markdown("### ⏳ Пожалуйста, ожидайте…")
+            st.caption(
+                f"ИИ проверяет ваш ответ на вопрос {idx + 1} из {total}. "
+                f"Таймер остановлен на отметке "
+                f"{int(remaining // 60):02d}:{int(remaining % 60):02d}."
+            )
+            progress_bar = st.progress(0, text="🤖 Идёт проверка ответа…")
+            with st.spinner("Подождите, ИИ думает…"):
+                score, comment, err = _evaluate_ai(
+                    ans_text, q["question"], q.get("keywords", []), q.get("answer", "")
+                )
+                if score is None:
+                    score, _, _ = _evaluate_keywords(ans_text, q.get("keywords", []))
+                    comment = f"⚠️ ИИ недоступен: {err}. Оценка по ключевым словам."
+            progress_bar.progress(100, text="✅ Ответ проверен")
+            st.success(
+                f"✅ Ответ на вопрос {idx + 1} принят! "
+                "Переход к следующему…"
+            )
+            time.sleep(1.0)
 
         g, gl, pts = grade_of(score)
         st.session_state.exam_results_dict[q["id"]] = {
@@ -498,7 +527,8 @@ if mode is None:
         "- **🎓 Зубрёжка** — все вопросы вперемешку, ключевые слова\n"
         "- **📝 Тест** — 5 вопросов из разных дисциплин, ключевые слова\n"
         f"- **⏱️ Экзамен** — по одному вопросу, оценка ИИ, таймер {EXAM_MINUTES} минут "
-        f"(останавливается на время проверки). Просьба: не более {EXAM_DAILY_HINT} попыток в день."
+        f"(останавливается на время проверки). Просьба: не более {EXAM_DAILY_HINT} "
+        "попыток в день."
     )
 elif mode == "cram":
     mode_cram()
