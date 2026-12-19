@@ -52,7 +52,6 @@ def _get_groq_key():
 
 
 def _evaluate_keywords(text, keywords):
-    """Возвращает (score 0..1, found, missed)."""
     if not text or not keywords:
         return 0.0, [], list(keywords or [])
     t = _norm(text)
@@ -71,7 +70,6 @@ def _evaluate_keywords(text, keywords):
 
 
 def _evaluate_ai(text, question, keywords, reference):
-    """Возвращает (score_or_None, comment, error_or_None)."""
     if not _HAS_GROQ:
         return None, "", "пакет groq не установлен"
     if not (text or "").strip():
@@ -80,7 +78,7 @@ def _evaluate_ai(text, question, keywords, reference):
     if not api_key:
         return None, "", "GROQ_API_KEY не найден в Secrets"
     try:
-        client = Groq(api_key=api_key)
+        client = Groq(api_key=api_key, timeout=25.0)
         prompt = (
             "Ты — экзаменатор в фармацевтическом вузе. Оцени устный ответ студента.\n\n"
             f"Вопрос: {question}\n"
@@ -152,6 +150,7 @@ def init_state():
         "mode": None, "queue": [], "idx": 0, "answers": {},
         "deadline": None, "show_answer": False, "exam_active": False,
         "exam_results": None, "test_results": None,
+        "exam_idx": 0, "exam_answers": {}, "exam_results_dict": {},
     }
     for k, v in defaults.items():
         st.session_state.setdefault(k, v)
@@ -165,14 +164,15 @@ def _clear_widget_answers():
 
 def go_home():
     for k in ["mode", "queue", "idx", "answers", "deadline", "show_answer",
-              "exam_active", "exam_results", "test_results"]:
+              "exam_active", "exam_results", "test_results",
+              "exam_idx", "exam_answers", "exam_results_dict"]:
         st.session_state.pop(k, None)
     _clear_widget_answers()
     st.rerun()
 
 
 # ============================================================
-# ЗУБРЁЖКА (ключевые слова)
+# ЗУБРЁЖКА
 # ============================================================
 def mode_cram():
     if not st.session_state.queue:
@@ -229,7 +229,7 @@ def mode_cram():
 
 
 # ============================================================
-# ТЕСТ (ключевые слова)
+# ТЕСТ
 # ============================================================
 def _finalize_test():
     results, total = [], 0.0
@@ -308,24 +308,33 @@ def mode_test():
 
 
 # ============================================================
-# ЭКЗАМЕН (ИИ)
+# ЭКЗАМЕН (ИИ, по одному вопросу)
 # ============================================================
 def _finalize_exam():
-    results, total = [], 0.0
+    """Собрать финальные результаты. Для неотвеченных — ключевые слова."""
+    results = []
     for q in st.session_state.queue:
-        ans = st.session_state.get(f"exam_ans_{q['id']}", "") or ""
-        score, comment, err = _evaluate_ai(
-            ans, q["question"], q.get("keywords", []), q.get("answer", "")
-        )
-        if score is None:
+        q_id = q["id"]
+        if q_id in st.session_state.exam_results_dict:
+            it = st.session_state.exam_results_dict[q_id]
+        else:
+            ans = st.session_state.exam_answers.get(q_id, "")
+            if not ans:
+                ans = st.session_state.get(f"exam_ans_{q_id}", "") or ""
             score, _, _ = _evaluate_keywords(ans, q.get("keywords", []))
-            comment = f"⚠️ ИИ недоступен: {err}. Оценка по ключевым словам."
-        total += score
-        g, gl, pts = grade_of(score)
-        results.append({"q": q, "answer": ans, "points": pts,
-                        "grade": g, "grade_label": gl, "comment": comment})
-    avg = total / len(results) if results else 0.0
-    ga, gla, avg_pts = grade_of(avg)
+            g, gl, pts = grade_of(score)
+            it = {"q": q, "answer": ans, "points": pts,
+                  "grade": g, "grade_label": gl,
+                  "comment": "⏰ Время вышло — оценка по ключевым словам."}
+        results.append(it)
+
+    avg_pts = round(sum(it["points"] for it in results) / len(results)) if results else 0
+    ga, gla = "2", GRADING["2"]["label"]
+    for g in ("5", "4", "3", "2"):
+        if avg_pts >= GRADING[g]["min"]:
+            ga, gla = g, GRADING[g]["label"]
+            break
+
     st.session_state.exam_active = False
     st.session_state.exam_results = {
         "items": results, "average_points": avg_pts,
@@ -350,7 +359,8 @@ def _render_exam_results():
             if it.get("comment"):
                 st.info(f"💬 {it['comment']}")
     if st.button("🔄 Новый экзамен", type="primary"):
-        for k in ["exam_results", "queue", "exam_active", "deadline"]:
+        for k in ["exam_results", "queue", "exam_active", "deadline",
+                  "exam_idx", "exam_answers", "exam_results_dict"]:
             st.session_state.pop(k, None)
         _clear_widget_answers()
         st.rerun()
@@ -366,13 +376,21 @@ def mode_exam():
         st.info(
             f"🙏 **Просьба:** не более **{EXAM_DAILY_HINT} попыток в день** — "
             "чтобы хватило лимитов ИИ на всех.\n\n"
-            f"5 вопросов, {EXAM_MINUTES} минут, ответы оценивает ИИ."
+            f"5 вопросов, {EXAM_MINUTES} минут, ответы оценивает ИИ.\n\n"
+            "**Как проходит:** вопрос → ваш ответ → «Ответить» → ИИ проверяет "
+            "(таймер на это время останавливается) → сразу следующий вопрос. "
+            "Итоговые результаты — после ответа на все 5 вопросов."
         )
         if st.button("▶️ Начать экзамен", type="primary", use_container_width=True):
-            st.session_state.queue = pick_exam()
-            if not st.session_state.queue:
+            qs = pick_exam()
+            if not qs:
                 st.error("Не удалось собрать экзамен — проверьте questions.py.")
                 return
+            _clear_widget_answers()
+            st.session_state.queue = qs
+            st.session_state.exam_idx = 0
+            st.session_state.exam_answers = {}
+            st.session_state.exam_results_dict = {}
             st.session_state.deadline = time.time() + EXAM_MINUTES * 60
             st.session_state.exam_active = True
             st.rerun()
@@ -387,17 +405,54 @@ def mode_exam():
     if _HAS_AR:
         st_autorefresh(interval=1000, key="exam_tick")
 
+    total = len(st.session_state.queue)
+    idx = st.session_state.exam_idx
+    if idx >= total:
+        _finalize_exam()
+        return
+
+    q = st.session_state.queue[idx]
+
     mm, ss = divmod(rem, 60)
     c1, c2 = st.columns([3, 1])
     c1.markdown(f"### ⏱️ Осталось: **{mm:02d}:{ss:02d}**")
-    c2.caption(f"Вопросов: {len(st.session_state.queue)}")
+    c2.caption(f"Вопрос {idx + 1} из {total}")
+    st.progress(idx / total)
 
-    for i, q in enumerate(st.session_state.queue, 1):
-        st.markdown(f"**Вопрос {i}.** [{q.get('topic','—')}] {q['question']}")
-        st.text_area("Ответ:", key=f"exam_ans_{q['id']}", height=100)
+    st.markdown(f"**Вопрос {idx + 1}.** [{q.get('topic', '—')}] {q['question']}")
+    ans = st.text_area("Ваш ответ:", key=f"exam_ans_{q['id']}", height=150)
 
-    if st.button("📨 Завершить экзамен", type="primary", use_container_width=True):
-        _finalize_exam()
+    if st.button("📨 Ответить", type="primary", use_container_width=True):
+        # 1) Останавливаем таймер
+        remaining = max(0, st.session_state.deadline - time.time())
+
+        # 2) Сохраняем ответ
+        st.session_state.exam_answers[q["id"]] = ans or ""
+
+        # 3) Проверка ИИ
+        with st.spinner("🤖 ИИ проверяет ответ (таймер остановлен)..."):
+            score, comment, err = _evaluate_ai(
+                ans, q["question"], q.get("keywords", []), q.get("answer", "")
+            )
+            if score is None:
+                score, _, _ = _evaluate_keywords(ans, q.get("keywords", []))
+                comment = f"⚠️ ИИ недоступен: {err}. Оценка по ключевым словам."
+
+        g, gl, pts = grade_of(score)
+        st.session_state.exam_results_dict[q["id"]] = {
+            "q": q, "answer": ans or "", "points": pts,
+            "grade": g, "grade_label": gl, "comment": comment,
+        }
+
+        # 4) Возобновляем таймер
+        st.session_state.deadline = time.time() + remaining
+
+        # 5) Следующий вопрос или финал
+        st.session_state.exam_idx += 1
+        if st.session_state.exam_idx >= total:
+            _finalize_exam()
+        else:
+            st.rerun()
 
 
 # ============================================================
@@ -425,7 +480,8 @@ with st.sidebar:
         st.session_state.mode = "test"
         st.rerun()
     if st.button("⏱️ Экзамен", use_container_width=True):
-        for k in ["queue", "exam_active", "exam_results", "deadline"]:
+        for k in ["queue", "exam_active", "exam_results", "deadline",
+                  "exam_idx", "exam_answers", "exam_results_dict"]:
             st.session_state.pop(k, None)
         _clear_widget_answers()
         st.session_state.mode = "exam"
@@ -441,8 +497,8 @@ if mode is None:
         "Выберите режим в **боковой панели слева**:\n\n"
         "- **🎓 Зубрёжка** — все вопросы вперемешку, ключевые слова\n"
         "- **📝 Тест** — 5 вопросов из разных дисциплин, ключевые слова\n"
-        f"- **⏱️ Экзамен** — 5 вопросов, оценка ИИ, таймер {EXAM_MINUTES} минут. "
-        f"Просьба: не более {EXAM_DAILY_HINT} попыток в день."
+        f"- **⏱️ Экзамен** — по одному вопросу, оценка ИИ, таймер {EXAM_MINUTES} минут "
+        f"(останавливается на время проверки). Просьба: не более {EXAM_DAILY_HINT} попыток в день."
     )
 elif mode == "cram":
     mode_cram()
