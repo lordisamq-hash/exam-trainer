@@ -12,12 +12,6 @@ try:
 except ImportError:
     _HAS_GROQ = False
 
-try:
-    from streamlit_autorefresh import st_autorefresh
-    _HAS_AR = True
-except ImportError:
-    _HAS_AR = False
-
 st.set_page_config(page_title="Госэкзамен", page_icon="🎓", layout="wide")
 
 # ============================================================
@@ -52,7 +46,6 @@ def _get_groq_key():
 
 
 def _evaluate_keywords(text, keywords):
-    """Возвращает (score 0..1, found, missed)."""
     if not text or not keywords:
         return 0.0, [], list(keywords or [])
     t = _norm(text)
@@ -71,7 +64,6 @@ def _evaluate_keywords(text, keywords):
 
 
 def _evaluate_ai(text, question, keywords, reference):
-    """Возвращает (score_or_None, comment, error_or_None)."""
     if not _HAS_GROQ:
         return None, "", "пакет groq не установлен"
     if not (text or "").strip():
@@ -174,7 +166,7 @@ def go_home():
 
 
 # ============================================================
-# ЗУБРЁЖКА (ключевые слова)
+# ЗУБРЁЖКА
 # ============================================================
 def mode_cram():
     if not st.session_state.queue:
@@ -231,7 +223,7 @@ def mode_cram():
 
 
 # ============================================================
-# ТЕСТ (ключевые слова)
+# ТЕСТ
 # ============================================================
 def _finalize_test():
     results, total = [], 0.0
@@ -310,10 +302,9 @@ def mode_test():
 
 
 # ============================================================
-# ЭКЗАМЕН (ИИ, по одному вопросу, с экраном загрузки)
+# ЭКЗАМЕН (ИИ, по одному вопросу, фрагмент-таймер)
 # ============================================================
 def _finalize_exam():
-    """Собрать финальные результаты. Для неотвеченных — ключевые слова."""
     results = []
     for q in st.session_state.queue:
         q_id = q["id"]
@@ -372,6 +363,25 @@ def _render_exam_results():
         st.rerun()
 
 
+@st.fragment(run_every=1)
+def _exam_timer_fragment():
+    """Таймер обновляется каждую секунду. НЕ трогает остальную страницу."""
+    if not st.session_state.get("exam_active"):
+        return
+    rem = int(st.session_state.deadline - time.time())
+    if rem <= 0:
+        _finalize_exam()
+        return
+    total = len(st.session_state.queue)
+    idx = st.session_state.exam_idx
+    if idx >= total:
+        return
+    mm, ss = divmod(rem, 60)
+    c1, c2 = st.columns([3, 1])
+    c1.markdown(f"### ⏱️ Осталось: **{mm:02d}:{ss:02d}**")
+    c2.caption(f"Вопрос {idx + 1} из {total}")
+
+
 def mode_exam():
     if st.session_state.get("exam_results"):
         _render_exam_results()
@@ -402,14 +412,11 @@ def mode_exam():
             st.rerun()
         return
 
-    rem = int(st.session_state.deadline - time.time())
-    if rem <= 0:
-        st.warning("⏰ Время вышло. Ответы приняты как есть.")
+    # Резервная проверка (на случай, если фрагмент ещё не сработал)
+    rem_check = int(st.session_state.deadline - time.time())
+    if rem_check <= 0:
         _finalize_exam()
         return
-
-    if _HAS_AR:
-        st_autorefresh(interval=1000, key="exam_tick")
 
     total = len(st.session_state.queue)
     idx = st.session_state.exam_idx
@@ -419,24 +426,22 @@ def mode_exam():
 
     q = st.session_state.queue[idx]
 
-    mm, ss = divmod(rem, 60)
-    c1, c2 = st.columns([3, 1])
-    c1.markdown(f"### ⏱️ Осталось: **{mm:02d}:{ss:02d}**")
-    c2.caption(f"Вопрос {idx + 1} из {total}")
-    st.progress(idx / total)
+    # Таймер (фрагмент обновляется сам)
+    _exam_timer_fragment()
 
+    # Прогресс и вопрос
+    st.progress(idx / total)
     st.markdown(f"**Вопрос {idx + 1}.** [{q.get('topic', '—')}] {q['question']}")
     ans = st.text_area("Ваш ответ:", key=f"exam_ans_{q['id']}", height=150)
 
-    if st.button("📨 Ответить", type="primary", use_container_width=True):
-        # 1) Останавливаем таймер
+    # Уникальный key на кнопку — страховка от потери клика
+    if st.button("📨 Ответить",
+                 key=f"exam_submit_{idx}_{q['id']}",
+                 type="primary", use_container_width=True):
         remaining = max(0, st.session_state.deadline - time.time())
-
-        # 2) Сохраняем ответ
         st.session_state.exam_answers[q["id"]] = ans or ""
-
-        # 3) Проверка ИИ с показом загрузки
         ans_text = (ans or "").strip()
+
         if not ans_text:
             score = 0.0
             comment = "Вы не ввели ответ — 0 баллов."
@@ -455,7 +460,8 @@ def mode_exam():
             progress_bar = st.progress(0, text="🤖 Идёт проверка ответа…")
             with st.spinner("Подождите, ИИ думает…"):
                 score, comment, err = _evaluate_ai(
-                    ans_text, q["question"], q.get("keywords", []), q.get("answer", "")
+                    ans_text, q["question"], q.get("keywords", []),
+                    q.get("answer", "")
                 )
                 if score is None:
                     score, _, _ = _evaluate_keywords(ans_text, q.get("keywords", []))
@@ -473,10 +479,7 @@ def mode_exam():
             "grade": g, "grade_label": gl, "comment": comment,
         }
 
-        # 4) Возобновляем таймер
         st.session_state.deadline = time.time() + remaining
-
-        # 5) Следующий вопрос или финал
         st.session_state.exam_idx += 1
         if st.session_state.exam_idx >= total:
             _finalize_exam()
