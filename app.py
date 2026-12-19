@@ -34,7 +34,7 @@ TOPICS          = ["ОргУпр", "РегЛС", "Биотех", "КонтрКа
 EXAM_QUESTIONS  = 5
 EXAM_MINUTES    = 10
 EXAM_DAILY_HINT = 3
-GROQ_MODEL      = "llama-3.3-70b-versatile"
+GROQ_MODEL      = "openai/gpt-oss-120b"
 
 
 # ============================================================
