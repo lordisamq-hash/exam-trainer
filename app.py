@@ -34,6 +34,7 @@ TOPICS          = ["ОргУпр", "РегЛС", "Биотех", "КонтрКа
 EXAM_QUESTIONS  = 5
 EXAM_MINUTES    = 10
 EXAM_DAILY_HINT = 3
+GROQ_MODEL      = "llama-3.3-70b-versatile"
 
 
 # ============================================================
@@ -51,6 +52,7 @@ def _get_groq_key():
 
 
 def _evaluate_keywords(text, keywords):
+    """Возвращает (score 0..1, found, missed)."""
     if not text or not keywords:
         return 0.0, [], list(keywords or [])
     t = _norm(text)
@@ -69,11 +71,14 @@ def _evaluate_keywords(text, keywords):
 
 
 def _evaluate_ai(text, question, keywords, reference):
-    if not _HAS_GROQ or not (text or "").strip():
-        return None
+    """Возвращает (score_or_None, comment, error_or_None)."""
+    if not _HAS_GROQ:
+        return None, "", "пакет groq не установлен"
+    if not (text or "").strip():
+        return None, "", "пустой ответ"
     api_key = _get_groq_key()
     if not api_key:
-        return None
+        return None, "", "GROQ_API_KEY не найден в Secrets"
     try:
         client = Groq(api_key=api_key)
         prompt = (
@@ -90,17 +95,21 @@ def _evaluate_ai(text, question, keywords, reference):
             "comment — 1-2 предложения: что верно, что пропущено."
         )
         resp = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=GROQ_MODEL,
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"},
             temperature=0.2,
         )
         data = json.loads(resp.choices[0].message.content)
-        score = max(0.0, min(1.0, float(data.get("score", 0)) / 100.0))
-        return score, data.get("comment", "")
+        raw = data.get("score", 0)
+        try:
+            raw = float(raw)
+        except (ValueError, TypeError):
+            raw = 0.0
+        score = max(0.0, min(1.0, raw / 100.0))
+        return score, data.get("comment", ""), None
     except Exception as e:
-        st.warning(f"🔧 Groq error: {type(e).__name__}: {e}")
-        return None
+        return None, "", f"{type(e).__name__}: {e}"
 
 
 def grade_of(score):
@@ -148,10 +157,17 @@ def init_state():
         st.session_state.setdefault(k, v)
 
 
+def _clear_widget_answers():
+    for k in list(st.session_state.keys()):
+        if k.startswith(("cram_ans_", "test_ans_", "exam_ans_")):
+            del st.session_state[k]
+
+
 def go_home():
     for k in ["mode", "queue", "idx", "answers", "deadline", "show_answer",
               "exam_active", "exam_results", "test_results"]:
         st.session_state.pop(k, None)
+    _clear_widget_answers()
     st.rerun()
 
 
@@ -173,6 +189,7 @@ def mode_cram():
         if st.button("🔁 Пройти заново"):
             for k in ["queue", "idx", "answers", "show_answer"]:
                 st.session_state.pop(k, None)
+            _clear_widget_answers()
             st.rerun()
         return
 
@@ -254,6 +271,7 @@ def _render_test_results():
     if st.button("🔄 Новый билет", type="primary"):
         st.session_state.pop("test_results", None)
         st.session_state.pop("queue", None)
+        _clear_widget_answers()
         st.rerun()
 
 
@@ -261,15 +279,23 @@ def mode_test():
     if st.session_state.get("test_results"):
         _render_test_results()
         return
+
     if not st.session_state.queue:
         st.session_state.queue = pick_ticket()
         st.rerun()
+
     qs = st.session_state.queue
+    if not qs:
+        st.error("Не удалось собрать билет — проверьте поле 'topic' в questions.py.")
+        return
+
     st.header("📝 Тест")
     st.caption("5 вопросов — по одному из каждой дисциплины. Без таймера.")
+
     for i, q in enumerate(qs, 1):
         st.markdown(f"**{i}. [{q.get('topic','—')}]** {q['question']}")
         st.text_area("Ответ:", key=f"test_ans_{q['id']}", height=100)
+
     c1, c2 = st.columns([2, 1])
     with c1:
         if st.button("📨 Завершить и проверить", type="primary", use_container_width=True):
@@ -277,22 +303,23 @@ def mode_test():
     with c2:
         if st.button("🔄 Новый билет", use_container_width=True):
             st.session_state.pop("queue", None)
+            _clear_widget_answers()
             st.rerun()
 
 
 # ============================================================
-# ЭКЗАМЕН (ИИ + вежливая просьба про 3 попытки)
+# ЭКЗАМЕН (ИИ)
 # ============================================================
 def _finalize_exam():
     results, total = [], 0.0
     for q in st.session_state.queue:
         ans = st.session_state.get(f"exam_ans_{q['id']}", "") or ""
-        ai = _evaluate_ai(ans, q["question"], q.get("keywords", []), q.get("answer", ""))
-        if ai is not None:
-            score, comment = ai
-        else:
+        score, comment, err = _evaluate_ai(
+            ans, q["question"], q.get("keywords", []), q.get("answer", "")
+        )
+        if score is None:
             score, _, _ = _evaluate_keywords(ans, q.get("keywords", []))
-            comment = "(ИИ недоступен — оценка по ключевым словам)"
+            comment = f"⚠️ ИИ недоступен: {err}. Оценка по ключевым словам."
         total += score
         g, gl, pts = grade_of(score)
         results.append({"q": q, "answer": ans, "points": pts,
@@ -325,6 +352,7 @@ def _render_exam_results():
     if st.button("🔄 Новый экзамен", type="primary"):
         for k in ["exam_results", "queue", "exam_active", "deadline"]:
             st.session_state.pop(k, None)
+        _clear_widget_answers()
         st.rerun()
 
 
@@ -342,6 +370,9 @@ def mode_exam():
         )
         if st.button("▶️ Начать экзамен", type="primary", use_container_width=True):
             st.session_state.queue = pick_exam()
+            if not st.session_state.queue:
+                st.error("Не удалось собрать экзамен — проверьте questions.py.")
+                return
             st.session_state.deadline = time.time() + EXAM_MINUTES * 60
             st.session_state.exam_active = True
             st.rerun()
@@ -384,16 +415,19 @@ with st.sidebar:
     if st.button("🎓 Зубрёжка", use_container_width=True):
         for k in ["queue", "idx", "show_answer", "answers"]:
             st.session_state.pop(k, None)
+        _clear_widget_answers()
         st.session_state.mode = "cram"
         st.rerun()
     if st.button("📝 Тест (билет)", use_container_width=True):
         for k in ["queue", "test_results"]:
             st.session_state.pop(k, None)
+        _clear_widget_answers()
         st.session_state.mode = "test"
         st.rerun()
     if st.button("⏱️ Экзамен", use_container_width=True):
         for k in ["queue", "exam_active", "exam_results", "deadline"]:
             st.session_state.pop(k, None)
+        _clear_widget_answers()
         st.session_state.mode = "exam"
         st.rerun()
     st.markdown("---")
@@ -407,7 +441,7 @@ if mode is None:
         "Выберите режим в **боковой панели слева**:\n\n"
         "- **🎓 Зубрёжка** — все вопросы вперемешку, ключевые слова\n"
         "- **📝 Тест** — 5 вопросов из разных дисциплин, ключевые слова\n"
-        f"- **⏱️ Экзамен** — 5 вопросов, оценка ИИ, с таймером. "
+        f"- **⏱️ Экзамен** — 5 вопросов, оценка ИИ, таймер {EXAM_MINUTES} минут. "
         f"Просьба: не более {EXAM_DAILY_HINT} попыток в день."
     )
 elif mode == "cram":
