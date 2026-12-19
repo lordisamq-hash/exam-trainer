@@ -98,7 +98,8 @@ def _evaluate_ai(text, question, keywords, reference):
         data = json.loads(resp.choices[0].message.content)
         score = max(0.0, min(1.0, float(data.get("score", 0)) / 100.0))
         return score, data.get("comment", "")
-    except Exception:
+    except Exception as e:
+        st.warning(f"🔧 Groq error: {type(e).__name__}: {e}")
         return None
 
 
