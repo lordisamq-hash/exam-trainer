@@ -189,7 +189,7 @@ def mode_cram():
 
     q = st.session_state.queue[i]
     st.progress(i / total, text=f"Вопрос {i + 1} из {total}")
-    st.markdown(f"### Вопрос {i + 1}  ·  _{q.get('topic','—')}_")
+    st.markdown(f"### Вопрос {i + 1}")
     st.info(q["question"])
 
     st.text_area("Ваш ответ:", key=f"cram_ans_{q['id']}", height=120)
@@ -197,10 +197,9 @@ def mode_cram():
     if not st.session_state.show_answer:
         if st.button("✅ Проверить", type="primary", use_container_width=True):
             ans = st.session_state.get(f"cram_ans_{q['id']}", "") or ""
-            score, found, missed = _evaluate_keywords(ans, q.get("keywords", []))
+            score, _, _ = _evaluate_keywords(ans, q.get("keywords", []))
             g, gl, pts = grade_of(score)
             st.session_state.answers[q["id"]] = {
-                "found": found, "missed": missed,
                 "grade": g, "grade_label": gl, "points": pts,
             }
             st.session_state.show_answer = True
@@ -208,14 +207,13 @@ def mode_cram():
     else:
         r = st.session_state.answers.get(q["id"], {})
         st.markdown("---")
-        st.markdown(f"**Оценка:** {r.get('grade','?')} — "
-                    f"{r.get('grade_label','')} (**{r.get('points',0)} / 100**)")
-        if r.get("found"):
-            st.success("✅ " + ", ".join(f"«{x}»" for x in r["found"]))
-        if r.get("missed"):
-            st.warning("❌ " + ", ".join(f"«{x}»" for x in r["missed"]))
-        with st.expander("📖 Показать эталон (что сказать за 30 сек)"):
-            st.info(q.get("answer", "—"))
+        st.markdown(
+            f"**Оценка:** {r.get('grade','?')} — {r.get('grade_label','')} "
+            f"(**{r.get('points',0)} / 100**)"
+        )
+        st.markdown("**📖 Эталонный ответ (что сказать за 30 сек):**")
+        st.info(q.get("answer", "—"))
+
         if st.button("➡️ Следующий вопрос", type="primary", use_container_width=True):
             st.session_state.idx += 1
             st.session_state.show_answer = False
@@ -229,11 +227,11 @@ def _finalize_test():
     results, total = [], 0.0
     for q in st.session_state.queue:
         ans = st.session_state.get(f"test_ans_{q['id']}", "") or ""
-        score, found, missed = _evaluate_keywords(ans, q.get("keywords", []))
+        score, _, _ = _evaluate_keywords(ans, q.get("keywords", []))
         total += score
         g, gl, pts = grade_of(score)
         results.append({"q": q, "answer": ans, "points": pts, "grade": g,
-                        "grade_label": gl, "found": found, "missed": missed})
+                        "grade_label": gl})
     avg = total / len(results) if results else 0.0
     ga, gla, avg_pts = grade_of(avg)
     st.session_state.test_results = {
@@ -252,16 +250,12 @@ def _render_test_results():
     c3.metric("Вопросов", len(r["items"]))
     for i, it in enumerate(r["items"], 1):
         q = it["q"]
-        with st.expander(f"{i}. [{q.get('topic','—')}] {it['grade']} — {it['points']}/100"):
+        with st.expander(f"{i}. {it['grade']} — {it['points']}/100"):
             st.markdown(f"**Вопрос:** {q['question']}")
             st.markdown("**Ваш ответ:**")
             st.info(it["answer"] or "_(пусто)_")
-            if it["found"]:
-                st.success("✅ " + ", ".join(f"«{x}»" for x in it["found"]))
-            if it["missed"]:
-                st.warning("❌ " + ", ".join(f"«{x}»" for x in it["missed"]))
-            with st.expander("📖 Показать эталон (что сказать за 30 сек)"):
-                st.info(q.get("answer", "—"))
+            st.markdown("**📖 Эталонный ответ:**")
+            st.success(q.get("answer", "—"))
     if st.button("🔄 Новый билет", type="primary"):
         st.session_state.pop("test_results", None)
         st.session_state.pop("queue", None)
@@ -287,7 +281,7 @@ def mode_test():
     st.caption("5 вопросов — по одному из каждой дисциплины. Без таймера.")
 
     for i, q in enumerate(qs, 1):
-        st.markdown(f"**{i}. [{q.get('topic','—')}]** {q['question']}")
+        st.markdown(f"**{i}. {q['question']}**")
         st.text_area("Ответ:", key=f"test_ans_{q['id']}", height=100)
 
     c1, c2 = st.columns([2, 1])
@@ -349,7 +343,7 @@ def _render_exam_results():
     c3.metric("Вопросов", len(r["items"]))
     for i, it in enumerate(r["items"], 1):
         q = it["q"]
-        with st.expander(f"{i}. [{q.get('topic','—')}] {it['grade']} — {it['points']}/100"):
+        with st.expander(f"{i}. {it['grade']} — {it['points']}/100"):
             st.markdown(f"**Вопрос:** {q['question']}")
             st.markdown("**Ваш ответ:**")
             st.info(it["answer"] or "_(пусто)_")
@@ -365,7 +359,6 @@ def _render_exam_results():
 
 @st.fragment(run_every=1)
 def _exam_timer_fragment():
-    """Таймер обновляется каждую секунду. НЕ трогает остальную страницу."""
     if not st.session_state.get("exam_active"):
         return
     rem = int(st.session_state.deadline - time.time())
@@ -412,7 +405,6 @@ def mode_exam():
             st.rerun()
         return
 
-    # Резервная проверка (на случай, если фрагмент ещё не сработал)
     rem_check = int(st.session_state.deadline - time.time())
     if rem_check <= 0:
         _finalize_exam()
@@ -426,15 +418,12 @@ def mode_exam():
 
     q = st.session_state.queue[idx]
 
-    # Таймер (фрагмент обновляется сам)
     _exam_timer_fragment()
 
-    # Прогресс и вопрос
     st.progress(idx / total)
-    st.markdown(f"**Вопрос {idx + 1}.** [{q.get('topic', '—')}] {q['question']}")
+    st.markdown(f"**Вопрос {idx + 1}.** {q['question']}")
     ans = st.text_area("Ваш ответ:", key=f"exam_ans_{q['id']}", height=150)
 
-    # Уникальный key на кнопку — страховка от потери клика
     if st.button("📨 Ответить",
                  key=f"exam_submit_{idx}_{q['id']}",
                  type="primary", use_container_width=True):
