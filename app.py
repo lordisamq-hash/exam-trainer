@@ -26,7 +26,7 @@ GRADING = {
 
 TOPICS          = ["ОргУпр", "РегЛС", "Биотех", "КонтрКач", "ТехПроизв"]
 EXAM_QUESTIONS  = 5
-EXAM_MINUTES    = 10
+EXAM_MINUTES    = 45
 EXAM_DAILY_HINT = 3
 GROQ_MODEL      = "openai/gpt-oss-120b"
 
