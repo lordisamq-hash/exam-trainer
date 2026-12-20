@@ -211,7 +211,6 @@ def mode_cram():
             f"**Оценка:** {r.get('grade','?')} — {r.get('grade_label','')} "
             f"(**{r.get('points',0)} / 100**)"
         )
-        st.markdown("**📖 Эталонный ответ (что сказать за 30 сек):**")
         st.info(q.get("answer", "—"))
 
         if st.button("➡️ Следующий вопрос", type="primary", use_container_width=True):
@@ -254,7 +253,6 @@ def _render_test_results():
             st.markdown(f"**Вопрос:** {q['question']}")
             st.markdown("**Ваш ответ:**")
             st.info(it["answer"] or "_(пусто)_")
-            st.markdown("**📖 Эталонный ответ:**")
             st.success(q.get("answer", "—"))
     if st.button("🔄 Новый билет", type="primary"):
         st.session_state.pop("test_results", None)
